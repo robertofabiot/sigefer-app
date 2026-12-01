@@ -594,7 +594,7 @@ VISTAS.informe = async cont => {
         <div class="h-meta"><b>${esc(perfil.nodo_nombre)}</b><small>${esc(perfil.servidor)} · ${esc(perfil.base)}</small><small>${esc(generado)} · ${esc(perfil.usuario)}</small></div>
       </header>
       ${html}
-      <footer class="h-pie">Administración y Gestión de Bases de Datos · M.Sc. Armando J. López L. · Equipo DBA: Chelsea Quintanilla (Coord.), Jesy Gonzalez, Marian Guillen, Roberto Tercero</footer>
+      <footer class="h-pie">Administración y Gestión de Bases de Datos · M.Sc. Armando J. López L. · Equipo DBA: Chelsea Quintanilla (Coord.), Jesy Gonzalez, Marian Guillen, Moisés Valle, Roberto Tercero</footer>
     </article>`;
   $('#i-pdf', cont).onclick = () => window.print();
   $('#i-volver', cont).onclick = () => history.back();
