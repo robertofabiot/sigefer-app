@@ -350,6 +350,9 @@ fn permisos(tipo: Tipo, roles: &[String]) -> (Vec<&'static str>, Vec<&'static st
             si(alguno(&["rol_auditor"]), "auditoria");
         }
     }
+    // Respaldos: el DBA del nodo y el auditor. Quien decide si puede leer msdb es SQL Server.
+    si(alguno(&["rol_auditor"]), "respaldos");
+    si(true, "informe");
     (modulos, acciones)
 }
 
@@ -927,6 +930,30 @@ async fn auditoria(Ses(s): Ses) -> Res<Vec<Value>> {
 }
 
 /* ------------------------------------------------------------------ */
+/* Respaldos: historial de msdb, Jobs del Agente y modelo de recuperación */
+/* ------------------------------------------------------------------ */
+
+/// Cada sección se consulta por separado: si SQL Server niega una (por ejemplo los Jobs),
+/// las demás se siguen mostrando y la negada lleva su mensaje de error.
+async fn respaldos(Ses(s): Ses) -> Res<Value> {
+    let secciones = [
+        ("nodo", "SELECT CONVERT(VARCHAR(19), GETDATE(), 120) AS ahora, @@SERVERNAME AS servidor, DB_NAME() AS base,           d.recovery_model_desc AS recuperacion FROM sys.databases d WHERE d.name = DB_NAME()"),
+        ("historial", "SELECT TOP 400 b.database_name AS base, b.type AS tipo,           CONVERT(VARCHAR(19), b.backup_start_date, 120) AS inicio, CONVERT(VARCHAR(19), b.backup_finish_date, 120) AS fin,           DATEDIFF(MINUTE, b.backup_finish_date, GETDATE()) AS hace_min, DATEDIFF(SECOND, b.backup_start_date, b.backup_finish_date) AS segundos,           CAST(b.backup_size / 1048576.0 AS DECIMAL(12,2)) AS mb, CAST(b.compressed_backup_size / 1048576.0 AS DECIMAL(12,2)) AS mb_comp,           b.is_copy_only AS solo_copia, m.physical_device_name AS archivo           FROM msdb.dbo.backupset b JOIN msdb.dbo.backupmediafamily m ON m.media_set_id = b.media_set_id           WHERE b.backup_finish_date >= DATEADD(DAY, -7, GETDATE()) ORDER BY b.backup_finish_date DESC"),
+        ("jobs", "SELECT j.name AS nombre, j.enabled AS activo, sc.freq_type, sc.freq_interval, sc.freq_subday_type,           sc.freq_subday_interval, sc.active_start_time AS hora,           CASE WHEN js.next_run_date > 0 THEN CONVERT(VARCHAR(19), msdb.dbo.agent_datetime(js.next_run_date, js.next_run_time), 120) END AS proxima,           h.ultima, h.resultado, h.duracion           FROM msdb.dbo.sysjobs j           LEFT JOIN msdb.dbo.sysjobschedules js ON js.job_id = j.job_id           LEFT JOIN msdb.dbo.sysschedules sc ON sc.schedule_id = js.schedule_id           OUTER APPLY (SELECT TOP 1 CONVERT(VARCHAR(19), msdb.dbo.agent_datetime(run_date, run_time), 120) AS ultima,             run_status AS resultado, run_duration AS duracion FROM msdb.dbo.sysjobhistory             WHERE job_id = j.job_id AND step_id = 0 ORDER BY instance_id DESC) h           WHERE j.name LIKE 'FCN%' ORDER BY j.name"),
+    ];
+    let mut r = Map::new();
+    for (clave, sql) in secciones {
+        let v = match s.filas(sql, &[]).await {
+            Ok(f) => json!({ "filas": f }),
+            Err(e) if e.cerrar_sesion => return Err(e),
+            Err(e) => json!({ "filas": [], "error": e.mensaje, "denegado": e.status == StatusCode::FORBIDDEN }),
+        };
+        r.insert(clave.to_string(), v);
+    }
+    Ok(Json(Value::Object(r)))
+}
+
+/* ------------------------------------------------------------------ */
 /* Inicio: indicadores y serie                                         */
 /* ------------------------------------------------------------------ */
 
@@ -1036,6 +1063,7 @@ async fn main() {
         .route("/api/transferencias/{id}/recibir", post(transferencia_recibir))
         .route("/api/reportes/{nombre}", get(reporte))
         .route("/api/auditoria", get(auditoria))
+        .route("/api/respaldos", get(respaldos))
         .layer(middleware::from_fn(cabeceras))
         .with_state(app);
 

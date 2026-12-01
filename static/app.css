@@ -338,3 +338,57 @@ tbody tr.clic{cursor:pointer}
 .sala-detalle a.btn{text-decoration:none}
 @media(max-width:1100px){.plano-wrap{grid-template-columns:1fr}.sala-detalle{position:static}}
 @media(max-width:640px){.plano{grid-template-areas:none!important;grid-template-columns:1fr!important}.sala{grid-area:auto!important}}
+
+/* ---------- respaldos ---------- */
+.resp-cab{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px;color:var(--tx2)}
+.resp-cab b{color:var(--tx)}.resp-cab .grow{flex:1}.resp-cab a.btn{text-decoration:none}
+.ley i.m-D,.ley i.m-I,.ley i.m-L{width:10px;height:10px;border:0;border-radius:3px}
+.m-D{background:var(--acero)}.m-I{background:var(--morado)}.m-L{background:var(--esmeralda)}
+.linea-tiempo{padding:4px 0 0}
+.lt-pista{position:relative;height:46px;border-radius:10px;background:repeating-linear-gradient(90deg,transparent 0 calc(12.5% - 1px),var(--linea) calc(12.5% - 1px) 12.5%),#0c1426;border:1px solid var(--linea)}
+.lt-pista i{position:absolute;bottom:6px;width:4px;height:16px;margin-left:-2px;border-radius:2px;opacity:.9}
+.lt-pista i.m-I{height:26px;width:6px;margin-left:-3px}
+.lt-pista i.m-D{height:34px;width:8px;margin-left:-4px}
+.lt-pista i:hover{opacity:1;outline:2px solid #fff}
+.lt-pista em{position:absolute;right:-1px;top:-6px;bottom:-6px;border-right:2px solid var(--ambar);font:700 10px var(--fuente);font-style:normal;color:var(--ambar2);padding-right:6px;text-transform:uppercase;letter-spacing:.08em}
+.lt-horas{position:relative;height:18px;margin-top:6px;font:11px var(--mono);color:var(--tx3)}
+.lt-horas span{position:absolute;transform:translateX(-50%)}
+.lt-horas span:first-child{transform:none}.lt-horas span:last-child{transform:translateX(-100%)}
+.cadena{margin:14px 0 0;color:#cbd5e1;font-size:13px}
+.resp-porque p{margin:0 0 14px;color:#cbd5e1;font-size:13.5px;max-width:900px}
+.resp-porque table{border:1px solid var(--linea);border-radius:10px;overflow:hidden}
+.resp-porque tr.elegido td{background:rgba(34,197,94,.08)}
+
+/* ---------- informe imprimible ---------- */
+.informe-barra{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:16px}
+.informe-barra .grow{flex:1}
+.hoja{max-width:800px;margin:0 auto;background:#fff;color:#1e293b;border-radius:6px;padding:44px 48px;box-shadow:0 20px 60px rgba(0,0,0,.5);font-size:12.5px;line-height:1.5}
+.h-cab{display:flex;align-items:center;gap:14px;padding-bottom:16px;border-bottom:3px solid #f59e0b;margin-bottom:8px}
+.h-cab svg{width:44px;height:44px;stroke:none}
+.h-cab b{display:block;font-size:16px;color:#0f172a}.h-cab small{display:block;color:#64748b}
+.h-meta{margin-left:auto;text-align:right}
+.hoja section{margin-top:22px;break-inside:avoid}
+.hoja h2{font-size:14px;color:#0f172a;margin:0 0 10px;display:flex;align-items:center;gap:8px}
+.hoja h2 span{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:6px;background:#0f172a;color:#fbbf24;font-size:11px}
+.hoja p{margin:0 0 10px}
+.hoja table{font-size:11.5px;border:1px solid #e2e8f0}
+.hoja th{position:static;background:#f1f5f9;color:#475569;border-bottom:1px solid #e2e8f0;padding:6px 8px;font-size:10px}
+.hoja td{padding:6px 8px;border-bottom:1px solid #e2e8f0;color:#1e293b}
+.hoja tbody tr:hover{background:none}
+.h-mono{font-family:var(--mono);font-size:10px;color:#475569;word-break:break-all}
+.h-negado{color:#b45309;font-style:italic}
+.h-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px}
+.h-kpis div{border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px}
+.h-kpis small{display:block;color:#64748b;font-size:10px;text-transform:uppercase;letter-spacing:.05em}
+.h-kpis b{display:block;font-size:17px;color:#0f172a}.h-kpis span{color:#64748b;font-size:11px}
+.h-pie{margin-top:30px;padding-top:10px;border-top:1px solid #e2e8f0;color:#64748b;font-size:10.5px;text-align:center}
+@media(max-width:640px){.hoja{padding:24px 18px}.h-cab{flex-wrap:wrap}.h-meta{margin-left:0;text-align:left}}
+@page{size:A4;margin:14mm}
+@media print{
+  html,body{height:auto;background:#fff}
+  #login,.side,.top,.no-print,#toasts{display:none!important}
+  .shell{display:block;height:auto}.main{height:auto;display:block}
+  .vista{padding:0;overflow:visible;animation:none}
+  .hoja{box-shadow:none;max-width:none;padding:0;border-radius:0}
+  .hoja *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+}
