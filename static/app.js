@@ -28,6 +28,8 @@ const ICONOS = {
   building: '<path d="M4 21V5l8-3 8 3v16M4 21h16M9 21v-5h6v5M8 8h.01M12 8h.01M16 8h.01M8 12h.01M12 12h.01M16 12h.01"/>',
   dock: '<path d="M3 20h18M5 20V9l7-5 7 5v11M9 20v-6h6v6M9 17h6"/>',
   back: '<path d="M15 6l-6 6 6 6"/>',
+  doc: '<path d="M6 2h9l5 5v15H6zM14 2v6h6M9 13h8M9 17h6"/>',
+  print: '<path d="M7 9V3h10v6M7 18H4v-7h16v7h-3M7 14h10v7H7z"/>',
 };
 const ico = (n, cls = '') => `<svg viewBox="0 0 24 24" class="${cls}">${ICONOS[n] || ''}</svg>`;
 
@@ -42,6 +44,7 @@ const BADGES = {
   ANULADA: 'red', ANULADO: 'red', RECHAZADA: 'red', BAJO: 'red',
   VENCIDA: 'orange',
   DESPACHADA: 'blue', CONTADO: 'steel', A_CREDITO: 'blue', CREDITO: 'blue',
+  COMPLETO: 'blue', DIFERENCIAL: 'purple', LOG: 'emerald', EXITO: 'green', FALLO: 'red', CANCELADO: 'orange', SIN_CORRER: 'gray',
   EN_TRANSITO: 'purple', RECIBIDA: 'emerald', RECIBIDO: 'emerald',
   INSERT: 'green', UPDATE: 'yellow', DELETE: 'red',
 };
@@ -192,6 +195,8 @@ const NAV = [
   { id: 'reportes', t: 'Reportes consolidados', i: 'chart' },
   { id: 'catalogo', t: 'Catálogo y precios', i: 'tag' },
   { id: 'auditoria', t: 'Auditoría', i: 'shield' },
+  { id: 'respaldos', t: 'Respaldos', i: 'server' },
+  { id: 'informe', t: 'Informe PDF', i: 'doc' },
 ];
 const SUBTITULOS = {
   mapa: 'Dónde vive cada dato y quién puede tocarlo',
@@ -199,6 +204,8 @@ const SUBTITULOS = {
   inventario: 'Existencias y mínimos', transferencias: 'Despachos del almacén y recepciones en sucursal',
   reportes: 'Vistas de consolidación del corporativo', catalogo: 'Productos, unidades y listas de precios',
   auditoria: 'Operaciones críticas registradas por triggers',
+  respaldos: 'Copias locales del nodo, tareas programadas y RPO',
+  informe: 'Vista previa lista para guardar como PDF',
 };
 const VISTAS = {};
 
@@ -298,11 +305,11 @@ const CLASE_DATO = {
   consol: ['Consolidado', 'Llega de los nodos por los Jobs de consolidación'],
 };
 const SERVIDOR = u => ({
-  t: 'Cuarto de servidor', i: 'server', mod: null, roles: ['DBA del nodo'],
+  t: 'Cuarto de servidor', i: 'server', mod: 'respaldos', roles: ['DBA del nodo', 'rol_auditor'],
   d: `Instancia <code>${esc(u.host)}</code>, puerto ${u.p}, base <code>${esc(u.base)}</code>. ${u.tipo === 'CORPORATIVO'
     ? 'Aquí corren los Jobs que reciben lo que envían los nodos.'
-    : 'Sus Jobs envían al corporativo cada 15 minutos; <code>ControlEnvio</code> evita mandar dos veces lo mismo.'} También tiene su propio respaldo.${u.host === 'fcn-cen' ? ' Central y Almacén comparten esta instancia, pero cada una tiene su base.' : ''}`,
-  tablas: u.tipo === 'CORPORATIVO' ? [['ControlConsolidacion', 'local']] : [['ControlEnvio', 'local']],
+    : 'Sus Jobs envían al corporativo cada 15 minutos; <code>ControlEnvio</code> evita mandar dos veces lo mismo.'} Sus respaldos se guardan en el disco del propio nodo: el de log cada 15 minutos, el diferencial cada 6 horas y el completo cada noche.${u.host === 'fcn-cen' ? ' Central y Almacén comparten esta instancia, pero cada una tiene su base.' : ''}`,
+  tablas: [[u.tipo === 'CORPORATIVO' ? 'ControlConsolidacion' : 'ControlEnvio', 'local'], ['msdb.backupset', 'local'], ['msdb.sysjobs', 'local']],
 });
 const PLANOS = {
   SUCURSAL: {
@@ -428,6 +435,170 @@ function planoUnidad(cont, cod) {
   const inicial = Object.keys(salas).find(k => estado(salas[k]) === 'mia');
   if (inicial) mostrar(inicial);
 }
+
+/* --- Respaldos --- */
+// Política de respaldo de cada nodo: cada cuánto debe existir una copia de cada tipo (minutos).
+const POLITICA = [
+  { tipo: 'L', n: 'Log', cada: 15, txt: 'cada 15 min' },
+  { tipo: 'I', n: 'Diferencial', cada: 360, txt: 'cada 6 h' },
+  { tipo: 'D', n: 'Completo', cada: 1440, txt: 'cada noche' },
+];
+const TIPO_RESP = { D: 'COMPLETO', I: 'DIFERENCIAL', L: 'LOG' };
+const fecha = t => t ? new Date(t.replace(' ', 'T')) : null;
+const haceTxt = m => m == null ? '—' : m < 60 ? `hace ${m} min` : m < 2880 ? `hace ${Math.floor(m / 60)} h ${m % 60} min` : `hace ${Math.floor(m / 1440)} días`;
+const semaforo = (hace, cada) => hace == null ? 'rojo' : hace <= cada * 1.2 + 5 ? 'verde' : hace <= cada * 2 + 5 ? 'ambar' : 'rojo';
+function frecuencia(j) {
+  if (j.freq_type == null) return 'Sin horario';
+  const hh = String(j.hora ?? 0).padStart(6, '0'), h = `${hh.slice(0, 2)}:${hh.slice(2, 4)}`;
+  if (j.freq_type === 64) return 'Al iniciar el Agente SQL';
+  if (j.freq_type === 1) return `Una vez · ${h}`;
+  const base = j.freq_type === 4 ? (j.freq_interval > 1 ? `Cada ${j.freq_interval} días` : 'Diario') : j.freq_type === 8 ? 'Semanal' : j.freq_type === 16 ? 'Mensual' : 'Programado';
+  if (j.freq_subday_type === 4) return `${base} · cada ${j.freq_subday_interval} min desde ${h}`;
+  if (j.freq_subday_type === 8) return `${base} · cada ${j.freq_subday_interval} h desde ${h}`;
+  if (j.freq_subday_type === 2) return `${base} · cada ${j.freq_subday_interval} s`;
+  return `${base} · ${h}`;
+}
+const resultadoJob = r => r == null ? 'SIN_CORRER' : ({ 0: 'FALLO', 1: 'EXITO', 2: 'REINTENTO', 3: 'CANCELADO' }[r] || 'EN_CURSO');
+
+// Qué haría falta para recuperar la base hasta el último log: completo + último diferencial + logs posteriores.
+function cadena(hist, base) {
+  const h = hist.filter(b => b.base === base && !b.solo_copia).slice().sort((a, b) => a.fin < b.fin ? -1 : 1);
+  const completo = [...h].reverse().find(b => b.tipo === 'D');
+  if (!completo) return null;
+  const dif = [...h].reverse().find(b => b.tipo === 'I' && b.fin > completo.fin);
+  const desde = dif || completo;
+  const logs = h.filter(b => b.tipo === 'L' && b.fin > desde.fin);
+  return { completo, dif, logs, ultimo: logs[logs.length - 1] || desde };
+}
+
+function estadoRespaldos(d) {
+  const nodo = d.nodo.filas[0] || {};
+  const base = nodo.base || perfil.base;
+  const hist = d.historial.filas;
+  const ultimo = t => hist.find(b => b.base === base && b.tipo === t && !b.solo_copia);
+  return { nodo, base, hist, ultimo, cad: cadena(hist, base) };
+}
+
+VISTAS.respaldos = async cont => {
+  const d = await api('/respaldos');
+  if (d.historial.error && d.jobs.error) throw Object.assign(new Error(d.historial.error), { estado: d.historial.denegado ? 403 : 400 });
+  const { nodo, base, hist, ultimo, cad } = estadoRespaldos(d);
+  const ahora = fecha(nodo.ahora) || new Date();
+  const dia = hist.filter(b => b.base === base && b.hace_min != null && b.hace_min <= 1440);
+  const marcas = Array.from({ length: 9 }, (_, i) => { const t = new Date(ahora - (24 - i * 3) * 3600e3); return `<span style="left:${i * 12.5}%">${String(t.getHours()).padStart(2, '0')}:00</span>`; }).join('');
+
+  cont.innerHTML = `
+    <div class="resp-cab">
+      <div><b>${esc(base)}</b> en <code>${esc(nodo.servidor || perfil.servidor)}</code> · modelo de recuperación <span class="badge b-${nodo.recuperacion === 'FULL' ? 'green' : 'orange'}">${esc(nodo.recuperacion || '—')}</span></div>
+      <span class="grow"></span><a class="btn btn-primario" href="#/informe">${ico('doc')} Generar informe PDF</a>
+    </div>
+    <div class="grid-kpi">${POLITICA.map(p => {
+      const u = ultimo(p.tipo), s = semaforo(u?.hace_min, p.cada);
+      return `<div class="kpi ${s === 'verde' ? 'verde' : s === 'ambar' ? '' : 'rojo'}">
+        <div class="kpi-cab"><span>Respaldo ${p.n.toLowerCase()}</span><span class="kpi-ico">${ico(s === 'verde' ? 'ok' : 'alerta')}</span></div>
+        <div class="kpi-val">${u ? haceTxt(u.hace_min) : 'Sin registro'}</div>
+        <div class="kpi-det">Objetivo: ${p.txt}${u ? ` · ${fmt.num(u.mb)} MB` : ''}</div></div>`;
+    }).join('')}
+      <div class="kpi acero"><div class="kpi-cab"><span>Pérdida máxima ahora</span><span class="kpi-ico">${ico('shield')}</span></div>
+        <div class="kpi-val">${cad ? `${cad.ultimo.hace_min} min` : '—'}</div>
+        <div class="kpi-det">${cad ? 'Lo escrito después del último respaldo' : 'Falta un respaldo completo'}</div></div>
+    </div>
+
+    <div class="panel"><div class="panel-cab"><h3>Últimas 24 horas</h3><span class="grow"></span>
+      ${POLITICA.map(p => `<span class="ley"><i class="m-${p.tipo}"></i>${p.n}</span>`).join('')}</div>
+      <div class="panel-cuerpo"><div class="linea-tiempo">
+        <div class="lt-pista">${dia.map(b => `<i class="m-${b.tipo}" style="left:${(1 - b.hace_min / 1440) * 100}%" title="${esc(TIPO_RESP[b.tipo] || b.tipo)} · ${esc(b.fin)} · ${fmt.num(b.mb)} MB"></i>`).join('')}<em>ahora</em></div>
+        <div class="lt-horas">${marcas}</div>
+      </div>
+      ${cad ? `<p class="cadena">Para recuperar <code>${esc(base)}</code> hasta las <b>${esc(cad.ultimo.fin.slice(11, 16))}</b> se restaura el completo de ${esc(cad.completo.fin)}${cad.dif ? `, el diferencial de ${esc(cad.dif.fin)}` : ''} y ${cad.logs.length} respaldo${cad.logs.length === 1 ? '' : 's'} de log. Todos están en el disco del propio nodo, así que no depende de la red.</p>` : ''}
+      </div></div>
+
+    <div id="r-jobs"></div><div id="r-hist"></div>
+
+    <div class="panel"><div class="panel-cab"><h3>Por qué los respaldos son locales y cada cuánto</h3></div>
+      <div class="panel-cuerpo resp-porque">
+        <p>Cada nodo guarda sus copias en su propio disco. Si se cae la conexión con el corporativo, o la red de la UAM bloquea el túnel de Cloudflare, la sucursal sigue respaldando y se puede recuperar sola. Los <b>15 minutos</b> son dos cosas distintas: el <b>respaldo de log</b>, que es local y fija la pérdida máxima, y la <b>sincronización</b> con el corporativo, que solo alimenta los reportes y no sirve para recuperar.</p>
+        <table><thead><tr><th>Alternativa</th><th>Pérdida máxima (RPO)</th><th>Inconveniente</th></tr></thead><tbody>
+          <tr><td>Solo completo diario</td><td>hasta 24 h</td><td class="dim">Se pierde un día entero de ventas</td></tr>
+          <tr><td>Completo + diferencial cada 6 h</td><td>hasta 6 h</td><td class="dim">Sigue perdiendo media jornada</td></tr>
+          <tr class="elegido"><td><b>Completo + diferencial + log cada 15 min, en local</b></td><td><b>15 min</b></td><td class="dim">Ocupa más disco; se limpia con el Job de limpieza</td></tr>
+          <tr><td>Copiar cada log al servidor central</td><td>15 min, más el tiempo de red</td><td class="dim">Si el túnel falla, el respaldo falla</td></tr>
+          <tr><td>Grupo de disponibilidad / réplica en vivo</td><td>casi 0</td><td class="dim">Necesita red estable y otra instancia por nodo</td></tr>
+        </tbody></table>
+      </div></div>`;
+
+  const errorSeccion = (el, sec, titulo) => { el.innerHTML = `<div class="panel"><div class="panel-cab"><h3>${esc(titulo)}</h3></div><div class="vacio bloqueo">${ico('lock')}<b>SQL Server negó esta consulta</b>${esc(sec.error)}</div></div>`; };
+  const jobs = d.jobs.filas.map(j => ({ ...j, frecuencia: frecuencia(j), estado: resultadoJob(j.resultado) }));
+  if (d.jobs.error) errorSeccion($('#r-jobs', cont), d.jobs, 'Tareas programadas');
+  else tabla($('#r-jobs', cont), [
+    { k: 'nombre' }, { k: 'frecuencia', l: 'Cuándo corre', t: 'dim' }, { k: 'ultima', l: 'Última vez', t: 'dim' }, { k: 'estado', l: 'Resultado', t: 'badge' }, { k: 'proxima', l: 'Próxima', t: 'dim' },
+  ].map(c => ({ l: 'Tarea', ...c })), jobs, { titulo: 'Tareas programadas del Agente SQL', buscar: false, vacio: 'No hay Jobs FCN en esta instancia.' });
+  if (d.historial.error) errorSeccion($('#r-hist', cont), d.historial, 'Historial de respaldos');
+  else tabla($('#r-hist', cont), [
+    { k: 'base', l: 'Base', t: 'mono' }, { k: 'tipo_txt', l: 'Tipo', t: 'badge' }, { k: 'fin', l: 'Terminó', t: 'dim' }, { k: 'mb', l: 'Tamaño (MB)', t: 'num' },
+    { k: 'segundos', l: 'Duró (s)', t: 'int' }, { k: 'archivo', l: 'Archivo', t: 'corto' },
+  ], hist.map(b => ({ ...b, tipo_txt: TIPO_RESP[b.tipo] || b.tipo })), { titulo: 'Historial de los últimos 7 días', vacio: 'No hay respaldos registrados en msdb.' });
+};
+
+/* --- Informe imprimible --- */
+VISTAS.informe = async cont => {
+  const tiene = m => perfil.modulos.includes(m);
+  const intentar = p => p.then(v => ({ v }), e => ({ e }));
+  const [ini, resp, inv, ven] = await Promise.all([
+    intentar(api('/inicio')),
+    intentar(api('/respaldos')),
+    tiene('inventario') ? intentar(api('/inventario')) : null,
+    tiene('ventas') ? intentar(api('/ventas')) : null,
+  ]);
+  const generado = new Date().toLocaleString('es-NI', { dateStyle: 'long', timeStyle: 'short' });
+  const negado = msg => `<p class="h-negado">Sin datos: ${esc(msg)}</p>`;
+  const sec = (n, t, html) => `<section><h2><span>${n}</span>${esc(t)}</h2>${html}</section>`;
+  const tablaH = (cols, filas, vacio = 'Sin registros.') => filas.length
+    ? `<table><thead><tr>${cols.map(c => `<th class="${c.r ? 'r' : ''}">${esc(c.l)}</th>`).join('')}</tr></thead><tbody>${filas.map(f => `<tr>${cols.map(c => `<td class="${c.r ? 'r' : ''}">${c.f ? c.f(f[c.k], f) : esc(f[c.k] ?? '—')}</td>`).join('')}</tr>`).join('')}</tbody></table>`
+    : `<p class="h-negado">${esc(vacio)}</p>`;
+  let n = 0;
+
+  let html = '';
+  html += sec(++n, 'Resumen de la unidad', ini.e ? negado(ini.e.message) : `<div class="h-kpis">${ini.v.tarjetas.map(t => `<div><small>${esc(t.titulo)}</small><b>${t.error ? 'Sin permiso' : (fmt[t.formato] || fmt.num)(t.valor)}</b><span>${esc(t.error ? '' : t.detalle ?? '')}</span></div>`).join('')}</div>`);
+
+  if (resp.e) html += sec(++n, 'Respaldos y recuperación', negado(resp.e.message));
+  else {
+    const d = resp.v, { nodo, base, hist, ultimo, cad } = estadoRespaldos(d);
+    html += sec(++n, 'Política de respaldo y estado actual', d.historial.error ? negado(d.historial.error) : `
+      <p>Base <b>${esc(base)}</b> en <b>${esc(nodo.servidor || '')}</b>, modelo de recuperación <b>${esc(nodo.recuperacion || '—')}</b>. Los respaldos se guardan en el disco del propio nodo.</p>
+      ${tablaH([{ k: 'n', l: 'Tipo' }, { k: 'txt', l: 'Frecuencia objetivo' }, { k: 'fin', l: 'Último' }, { k: 'hace', l: 'Antigüedad' }, { k: 'estado', l: 'Estado' }],
+        POLITICA.map(p => { const u = ultimo(p.tipo), s = semaforo(u?.hace_min, p.cada); return { ...p, fin: u?.fin ?? 'Sin registro', hace: haceTxt(u?.hace_min), estado: s === 'verde' ? 'Al día' : s === 'ambar' ? 'Atrasado' : 'Vencido' }; }))}
+      ${cad ? `<p>Pérdida máxima en este momento: <b>${cad.ultimo.hace_min} minutos</b>. Para recuperar hasta las ${esc(cad.ultimo.fin.slice(11, 16))} se restaura el completo de ${esc(cad.completo.fin)}${cad.dif ? `, el diferencial de ${esc(cad.dif.fin)}` : ''} y ${cad.logs.length} respaldo(s) de log.</p>` : ''}`);
+    html += sec(++n, 'Respaldos de las últimas 24 horas', d.historial.error ? negado(d.historial.error)
+      : tablaH([{ k: 'base', l: 'Base' }, { k: 'tipo', l: 'Tipo', f: v => TIPO_RESP[v] || esc(v) }, { k: 'fin', l: 'Terminó' }, { k: 'mb', l: 'MB', r: 1, f: fmt.num }, { k: 'archivo', l: 'Archivo', f: v => `<span class="h-mono">${esc(v)}</span>` }],
+        hist.filter(b => b.hace_min <= 1440)));
+    html += sec(++n, 'Tareas programadas', d.jobs.error ? negado(d.jobs.error)
+      : tablaH([{ k: 'nombre', l: 'Tarea' }, { k: 'f', l: 'Cuándo corre', f: (_, j) => esc(frecuencia(j)) }, { k: 'ultima', l: 'Última vez' }, { k: 'resultado', l: 'Resultado', f: v => ({ EXITO: 'Éxito', FALLO: 'Falló', CANCELADO: 'Cancelado', SIN_CORRER: 'Aún no corre', REINTENTO: 'Reintento', EN_CURSO: 'En curso' }[resultadoJob(v)]) }], d.jobs.filas));
+  }
+  if (inv) html += sec(++n, 'Inventario bajo el mínimo', inv.e ? negado(inv.e.message)
+    : tablaH([{ k: 'codigo', l: 'Código' }, { k: 'producto', l: 'Producto' }, { k: 'existencia', l: 'Existencia', r: 1, f: fmt.num }, { k: 'minimo', l: 'Mínimo', r: 1, f: fmt.num }],
+      inv.v.filter(f => f.existencia <= f.minimo).slice(0, 20), 'Todos los productos están sobre el mínimo.'));
+  if (ven) html += sec(++n, 'Ventas recientes', ven.e ? negado(ven.e.message)
+    : tablaH([{ k: 'numero', l: 'Número' }, { k: 'fecha', l: 'Fecha' }, { k: 'cliente', l: 'Cliente' }, { k: 'estado', l: 'Estado' }, { k: 'total', l: 'Total', r: 1, f: fmt.money }], ven.v.slice(0, 15), 'Aún no hay ventas.'));
+
+  cont.innerHTML = `
+    <div class="informe-barra no-print">
+      <span class="dim">Vista previa · así se verá el PDF. Las secciones que tu login no puede leer salen marcadas.</span><span class="grow"></span>
+      <button class="btn" id="i-volver">${ico('back')} Volver</button>
+      <button class="btn btn-primario" id="i-pdf">${ico('print')} Guardar como PDF</button>
+    </div>
+    <article class="hoja">
+      <header class="h-cab">
+        <svg viewBox="0 0 64 64" aria-hidden="true"><path d="M32 6l22 12.7v25.6L32 57 10 44.3V18.7z" fill="#f59e0b"/><path d="M32 6l22 12.7L32 31.4 10 18.7z" fill="#fbbf24"/><circle cx="32" cy="31.5" r="8.5" fill="#0f172a"/><circle cx="32" cy="31.5" r="3.5" fill="#38bdf8"/></svg>
+        <div><b>SIGEFER · Ferrecentro Nica</b><small>Informe de operación y respaldos</small></div>
+        <div class="h-meta"><b>${esc(perfil.nodo_nombre)}</b><small>${esc(perfil.servidor)} · ${esc(perfil.base)}</small><small>${esc(generado)} · ${esc(perfil.usuario)}</small></div>
+      </header>
+      ${html}
+      <footer class="h-pie">Administración y Gestión de Bases de Datos · M.Sc. Armando J. López L. · Equipo DBA: Chelsea Quintanilla (Coord.), Jesy Gonzalez, Marian Guillen, Roberto Tercero</footer>
+    </article>`;
+  $('#i-pdf', cont).onclick = () => window.print();
+  $('#i-volver', cont).onclick = () => history.back();
+};
 
 /* --- Ventas --- */
 VISTAS.ventas = async cont => {
